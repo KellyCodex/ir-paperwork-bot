@@ -8,13 +8,15 @@ import re
 from ai import COLUMNS, SECTIONS
 from text import duration, stamp
 
-DECISIONS = {"open": ("AWAITING DEPARTMENT", "Yellow"), "fix": ("DEPARTMENT WILL FIX", "Blue"),
-             "accept": ("ACCEPTED BY DEPARTMENT", "Red")}
+DECISIONS = {"open": ("WAITING", "Yellow"), "fix": ("WILL FIX", "Blue"), "accept": ("RISK ACCEPTED", "Red")}
+# Column widths in pixels. Without them, Confluence makes every column the same width.
+WIDTHS = {"log": [50, 180, 240, 270, 130, 130, 100], "facts": [130, 250, 130, 250], "whys": [250, 290, 220], "impact": [130, 630],
+          "actions": [460, 170, 130], "timeline": [110, 120, 530], "people": [200, 560]}
 IMPACT = {"confirmed": "Red", "possible": "Yellow", "unknown": "Grey", "ruled out": "Green"}
 
 
 def log_head(team):
-    return ["#", "Risk", f"{team} recommends", "Department's decision", "Department risk owner", "Fix by, or annual audit check-in", "Risk ticket"]
+    return ["#", "Risk", f"{team} recommends", "Department's decision", "Department risk owner", "Next date", "Risk ticket"]
 
 
 HINTS = {
@@ -44,6 +46,10 @@ def answer(d):
     return "\n".join(f"{k}: {v}" for k, v in (("Not doing", not_doing(d)), ("Because", d["detail"]), ("Instead", d["instead"])) if v)
 
 
+def next_date(d):
+    return f"{'Annual check-in' if d['decision'] == 'accept' else 'Fix by'} {d['review']}" if d["review"] else ""
+
+
 def decision_rows(pm, decisions):
     """Risks from the draft, overlaid with what each department decided. Returns {number: (state, cells)}.
     Cells: number, risk, recommendation, reason or plan, owner, date, ticket."""
@@ -52,7 +58,7 @@ def decision_rows(pm, decisions):
         out[i] = ("open", [f"R{i}", risk, "\n".join(x for x in (fix, f"Why: {why}" if why else "") if x), "", "", "", ""])
     for d in decisions:
         out[d["gap"]] = (d["decision"], [f"R{d['gap']}", d["risk"], d["advice"] or "", answer(d),
-                                         ", ".join(x for x in (d["owner"], d["dept"]) if x), d["review"] or "", d["ticket"] or ""])
+                                         ", ".join(x for x in (d["owner"], d["dept"]) if x), next_date(d), d["ticket"] or ""])
     return dict(sorted(out.items()))
 
 
@@ -83,14 +89,15 @@ def cell(content, tag="td"):
     return f"<{tag}><p>{content}</p></{tag}>"
 
 
-def table(head, body_rows):
+def table(head, body_rows, widths):
     top = f"<tr>{''.join(cell(f'<strong>{e(h)}</strong>', 'th') for h in head)}</tr>" if head else ""
-    return f"<table><tbody>{top}{''.join(body_rows)}</tbody></table>"
+    cols = "".join(f'<col style="width: {w}.0px;" />' for w in widths)
+    return f'<table data-table-width="{sum(widths)}" data-layout="center"><colgroup>{cols}</colgroup><tbody>{top}{"".join(body_rows)}</tbody></table>'
 
 
 def decision_row(state, cells, link):
     num, risk, advice, detail, owner, due, ticket = cells
-    split = lambda s: "</p><p>".join(re.sub(r"^(Why|Plan|Not doing|Because|Instead):", r"<strong>\1:</strong>", e(x)) for x in s.split("\n"))
+    split = lambda s: "</p><p>".join(re.sub(r"^(Why|Plan|Not doing|Because|Instead):", r"<strong>\1:</strong>", e(x)) for x in s.split("\n") if x.strip())
     ticket = f'<a href="{e(link(ticket))}">{e(ticket)}</a>' if ticket else ""
     return "<tr>" + "".join(map(cell, (f"<strong>{e(num)}</strong>", e(risk), split(advice),
                                        lozenge(*DECISIONS[state]) + (f"</p><p>{split(detail)}" if detail else ""), e(owner), e(due), ticket))) + "</tr>"
@@ -114,7 +121,7 @@ def section_body(key, pm):
             first = lozenge(r[0].upper(), IMPACT[r[0].lower()])
         body.append("<tr>" + cell(first) + "".join(cell(e(c)) for c in r[1:])
                     + (cell("") if key == "whys" else "") + "</tr>")
-    return table(head + (["What we agreed in the review"] if key == "whys" else []), body)
+    return table(head + (["What we agreed in the review"] if key == "whys" else []), body, WIDTHS[key])
 
 
 def storage(inc, pm, decisions, lead, link, team):
@@ -123,10 +130,10 @@ def storage(inc, pm, decisions, lead, link, team):
     f = [(k, ticket if k == "Ticket" and ticket else e(v)) for k, v in facts(inc, pm, lead, inc["jira_key"])]
     out = macro("info", paragraphs(pm.get("summary")))
     out += "<h2>At a glance</h2>" + table(None, [
-        "<tr>" + "".join(cell(f"<strong>{e(k)}</strong>", "th") + cell(v) for k, v in f[i:i + 2]) + "</tr>" for i in range(0, len(f), 2)])
+        "<tr>" + "".join(cell(f"<strong>{e(k)}</strong>", "th") + cell(v) for k, v in f[i:i + 2]) + "</tr>" for i in range(0, len(f), 2)], WIDTHS["facts"])
     log = decision_rows(pm, decisions)
     out += f"<h2>{e(names['gaps'])}</h2>"
-    out += table(log_head(team), [decision_row(s, c, link) for s, c in log.values()])
+    out += table(log_head(team), [decision_row(s, c, link) for s, c in log.values()], WIDTHS["log"])
     out += f"<h2>{e(names['whys'])}</h2><p><em>{e(HINTS['whys'])}</em></p>" + section_body("whys", pm)
     for k in ("impact", "actions", "went_well"):
         out += f"<h2>{e(names[k])}</h2>" + section_body(k, pm)
@@ -142,7 +149,7 @@ def put_decision(body, number, row, team):
     heading = re.search(rf"<h2[^>]*>(?:(?!</h2>).)*{re.escape(e(dict(SECTIONS)['gaps']))}.*?</h2>", body, re.S)
     end = body.find("</tbody>", heading.end()) if heading else -1
     if end < 0:  # someone removed the table
-        return body + f"<h2>{e(dict(SECTIONS)['gaps'])}</h2>" + table(log_head(team), [row])
+        return body + f"<h2>{e(dict(SECTIONS)['gaps'])}</h2>" + table(log_head(team), [row], WIDTHS["log"])
     start = heading.end()
     log = body[start:end]
     for m in re.finditer(r"<tr\b.*?</tr>", log, re.S):

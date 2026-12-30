@@ -4,18 +4,29 @@ Responders talk in Slack. The bot does the paperwork.
 
 Built by a former incident responder who hated the paperwork. It opens the incident channel, keeps the Jira ticket up to date, writes status reports, checks in when things go quiet, drafts the post-mortem and archives the channel.
 
-A status report looks like this:
+## What it looks like
 
-> **SEV1 status: AI support agent leaking customer data**
-> **Time elapsed:** 42m
-> **Containment:** :green_circle: Contained, agent's email and CRM access is off
-> **Number impacted:** 212 confirmed, 38 with possible payment info
-> **Data involved:** Names, emails, order history; possible payment info
-> **Deliberate or accidental:** Deliberate, same hidden text in 4 tickets
-> **Teams involved:** Payments, Legal, Privacy
-> **Next action:** Confirm whether 38 records include payment info
+Everything below is a made-up incident.
 
-This is a working prototype, tested against simulated Slack, Jira and Confluence. Read "Before you use it on a real incident" first.
+**Open an incident.** The bot creates the channel and the Jira ticket, then pins what's known.
+
+![Slack message for a new SEV2 incident with the lead, Jira ticket, what is known so far, and buttons for a status report and resolving](docs/open.png)
+
+**Get a status report** that an executive can read in five seconds.
+
+![Status card with time elapsed, containment, number impacted, data involved, deliberate or accidental, teams involved and next action](docs/status.png)
+
+**Run the review from the post-mortem.** Security recommends, the department decides, and the page records who owns the risk.
+
+![Confluence post-mortem with an at a glance table and a decisions table, where HR accepted a risk with a named owner and an annual check-in](docs/post-mortem.png)
+
+**Wrap up.** Only the channel manager can archive.
+
+![Slack message thanking the team, noting three risks still need a decision, with an Archive button](docs/wrap-up.png)
+
+This is a working prototype. It has run in a test Slack, Jira and Confluence, not on a real incident. Read [Before you use it on a real incident](#before-you-use-it-on-a-real-incident) first.
+
+## How it works
 
 | Step | What the bot does | What a person does |
 |---|---|---|

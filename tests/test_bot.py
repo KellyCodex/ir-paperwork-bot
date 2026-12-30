@@ -464,7 +464,7 @@ def parses(xml):
 
 def test_page_layout():
     e = reviewing(); h = e.http.html; parses(h)
-    assert h.count("AWAITING DEPARTMENT") == 2 and "<p>3m</p>" in h and ">SEC-7</a>" in h
+    assert h.count("WAITING") == 2 and "<p>3m</p>" in h and ">SEC-7</a>" in h
     assert 'ac:name="title">Full timeline (1 events)' in h and "Key is in &lt;config&gt;" in h
     assert h.index("At a glance") < h.index("Decisions") < h.index("Why did this happen") < h.index("Full timeline")
 
@@ -482,9 +482,9 @@ def test_accept_risk():
     assert "EIS recommends" in h and "EIS raised this risk and recommended fixing it. Customer Support chose to accept it" in json.dumps(risk)
     assert risk["project"]["key"] == "RISK" and risk["duedate"] == "2028-01-15" and "Dana Lee, Customer Support" in json.dumps(risk)
     assert any(u.endswith("/issueLink") and k["json"]["outwardIssue"] == {"key": "RISK-8"} for _, u, k in e.http.calls)
-    assert "typed by a person" in h and h.count("ACCEPTED BY DEPARTMENT") == 1 and h.count("AWAITING DEPARTMENT") == 1 and "RISK-8" in h
+    assert "typed by a person" in h and h.count("RISK ACCEPTED") == 1 and h.count("WAITING") == 1 and "RISK-8" in h
     decide(e, gap="2", decision="fix", owner={"value": None}, dept={"value": None})
-    assert len(e.http.issues) == 2 and "DEPARTMENT WILL FIX" in e.http.html
+    assert len(e.http.issues) == 2 and "WILL FIX" in e.http.html
     decide(e, gap="new", risk={"value": "Vendor access"}, advice={"value": "Remove it"}); assert ">R3<" in e.http.html
     decide(e, decision="fix")  # changed their mind
     assert "The department will fix this instead" in e.http.comments("RISK-8")[-1] and len(e.http.issues) == 3
@@ -523,7 +523,7 @@ def test_annual_check_in():
     assert e.slack.said("U2").count("another year") == 1 and e.store.decisions(1)[0]["review"] == "2029-01-04" and "2029-01-04" in e.http.html
     assert "still accepts this risk" in e.http.comments("RISK-8")[-1] and "Answered by Dana Lee." in e.http.comments("RISK-8")[-1]
     e.later(60 * 24 * 355); e.click("risk_fix", user="U2")
-    assert "will now fix" in e.http.comments("RISK-8")[-1] and "DEPARTMENT WILL FIX" in e.http.html
+    assert "will now fix" in e.http.comments("RISK-8")[-1] and "WILL FIX" in e.http.html
     e.later(60 * 24 * 400); assert e.slack.said("U2").count("*Annual audit check-in due") == 2
 
 
@@ -549,7 +549,7 @@ def test_notes_field():
 def test_draft_as_file_has_decisions(e):
     e.cmd("resolve"); decide(e, gap="new", risk={"value": "Old VPN"}, advice={"value": "Retire it"}); e.click("share_pm")
     md = [k for _, u, k in e.http.calls if u.endswith("/attachments")][-1]["files"]["file"][1].decode()
-    assert "| R1 | Old VPN | Retire it | ACCEPTED BY DEPARTMENT. Not doing: Retire it. Because: Read access is needed until Q3. Instead: Monthly audit |" in md and "Dana Lee" in md
+    assert "| R1 | Old VPN | Retire it | RISK ACCEPTED. Not doing: Retire it. Because: Read access is needed until Q3. Instead: Monthly audit |" in md and "Dana Lee" in md
 
 
 def test_business_terms(monkeypatch):
@@ -604,3 +604,15 @@ def test_only_one_copy(monkeypatch):
     with pytest.raises(SystemExit, match="already running"):
         app.only_copy()
     first.close(); app.only_copy().close()
+
+
+def test_table_widths_match_columns():
+    import re
+    e = reviewing()
+    for tb in re.findall(r"<table.*?</table>", e.http.html, re.S):
+        assert tb.count("<col ") == len(re.findall(r"<t[hd]>", re.search(r"<tr.*?</tr>", tb, re.S)[0]))
+    decide(e, gap="2", decision="fix", review={"selected_date": "2027-02-01"})
+    assert "<p>Fix by 2027-02-01</p>" in e.http.html
+    decide(e, advice={"value": "Limit it\n\nWhy: exposure"})
+    assert "<p></p><p><strong>Why" not in e.http.html
+    assert "<p>Annual check-in 2028-01-15</p>" in e.http.html
