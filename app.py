@@ -21,7 +21,7 @@ from text import clean
 from workflow import Workflow
 
 log = logging.getLogger("ir-paperwork-bot")
-VERSION = "2026-12-30 f"
+VERSION = "2026-12-30 g"
 HELP = """*In an incident channel*
 `/incident status`  write a status report now
 `/incident lead @name`  hand over the lead
