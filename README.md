@@ -18,7 +18,7 @@ Everything below is a made-up incident.
 
 **Run the review from the post-mortem.** Security recommends, the department decides, and the page records who owns the risk.
 
-![Confluence post-mortem with an at a glance table and a decisions table, where HR accepted a risk with a named owner and an annual check-in](docs/post-mortem.png)
+![Confluence post-mortem with an at a glance table and a decisions table, where HR accepted one risk with a named owner and an annual check-in, and IT agreed to fix another by a set date](docs/post-mortem.png)
 
 **Wrap up.** Only the channel manager can archive.
 
