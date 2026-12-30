@@ -1,0 +1,11 @@
+# Secrets and incident data. Never commit these.
+.env
+.env.*
+!.env.example
+*.db
+*.db-*
+
+venv/
+.venv/
+__pycache__/
+.pytest_cache/

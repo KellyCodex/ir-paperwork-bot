@@ -1,0 +1,93 @@
+# IR Paperwork Bot
+
+Responders talk in Slack. The bot does the paperwork.
+
+Built by a former incident responder who hated the paperwork. It opens the incident channel, keeps the Jira ticket up to date, writes status reports, checks in when things go quiet, drafts the post-mortem and archives the channel.
+
+A status report looks like this:
+
+> **SEV1 status: AI support agent leaking customer data**
+> **Time elapsed:** 42m
+> **Containment:** :green_circle: Contained, agent's email and CRM access is off
+> **Number impacted:** 212 confirmed, 38 with possible payment info
+> **Data involved:** Names, emails, order history; possible payment info
+> **Deliberate or accidental:** Deliberate, same hidden text in 4 tickets
+> **Teams involved:** Payments, Legal, Privacy
+> **Next action:** Confirm whether 38 records include payment info
+
+This is a working prototype, tested against simulated Slack, Jira and Confluence. Read "Before you use it on a real incident" first.
+
+| Step | What the bot does | What a person does |
+|---|---|---|
+| Open | Creates the channel and Jira ticket, invites people, pins the first summary | `/incident`, or "Start incident from this" on an alert message |
+| Work | Copies messages to the ticket every 5 minutes as internal notes | Talks as usual |
+| Report | Posts a status report every 60 minutes if there is something new | Checks and edits it before stakeholders see it |
+| Nudge | Asks the lead for an update after 45 quiet minutes, then backs off | Taps "No change", "Add update" or "Snooze" |
+| Resolve | Drafts the post-mortem on a Confluence page and posts the link | Edits it, shares it with the listed people, holds the review |
+| Archive | Checks everything is in Jira, closes the ticket, archives the channel | The channel manager taps "Archive" |
+
+Two habits for responders: react with :pushpin: to mark a key event, and start a message with `//` to keep it out of the ticket.
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `/incident [title]` | Open an incident, from any other channel |
+| `/incident status` | Write a status report now |
+| `/incident lead @name` | Hand over the lead |
+| `/incident resolve` | End the incident and draft the post-mortem |
+| `/incident reopen` | Go back to working the incident |
+| `/incident close <reason>` | Close a false positive, no post-mortem |
+
+Run them in the main message box. Slack doesn't allow commands in threads.
+
+## Set up
+
+1. **Slack.** At api.slack.com/apps choose *Create New App > From a manifest* and paste `manifest.yaml`. Install it and copy the bot token (`xoxb-`). Under *Basic Information > App-Level Tokens*, create a token with `connections:write` (`xapp-`).
+2. **Jira.** Create a service account that can create, comment on, attach to and transition issues in your incident project. In a JSM project it needs an agent licence. Create an API token for it. For post-mortem pages, add Confluence to the same site and give the account access to a restricted space.
+3. **Settings.** Copy `.env.example` to `.env` and fill it in. If you set `STAKEHOLDER_CHANNEL`, invite the bot to that channel.
+4. **Run it** with Docker or Python 3.10+.
+
+   Docker:
+
+   ```
+   docker build -t ir-paperwork-bot .
+   docker run -d --restart unless-stopped --env-file .env -v incident-data:/data ir-paperwork-bot
+   ```
+
+   Mac or Linux:
+
+   ```
+   python3 -m venv venv && source venv/bin/activate
+   pip install -r requirements.txt
+   set -a; source .env; set +a
+   python app.py
+   ```
+
+   Windows PowerShell:
+
+   ```
+   python -m venv venv
+   venv\Scripts\python -m pip install -r requirements.txt
+   Get-Content .env | Where-Object { $_ -match '^[A-Z]' } | ForEach-Object { $k,$v = $_ -split '=',2; [Environment]::SetEnvironmentVariable($k.Trim(), $v.Trim()) }
+   venv\Scripts\python app.py
+   ```
+
+It connects out to Slack, so it needs no public URL. Run one copy only.
+
+**First test:** open a SEV3 in a test Jira project, post a few messages, wait 5 minutes and check the ticket. In JSM, also open the ticket as a customer and confirm the notes are not visible.
+
+## Before you use it on a real incident
+
+- **AI is off by default.** With `AI_PROVIDER=none`, reports are built from templates and no notes go to a model. Once your security team approves a provider, change that one setting. If the AI fails, the bot falls back to the templates.
+- **Secret redaction is best effort.** Common keys, tokens and `password=...` patterns are removed before notes are stored or sent. Phrases such as "the password is hunter2" are not caught. The original message stays in Slack.
+- **Jira shows notes to anyone who can see the project.** Restrict the project if incidents are sensitive. In JSM, the ticket title and description can be visible to the requester; only comments are internal.
+- **Post-mortems go to Confluence if `CONFLUENCE_SPACE` is set.** Slack only gets the link. Everyone who can view that space can see the page as soon as it is drafted, so use a restricted space. Without it, the post-mortem is a file on the Jira ticket.
+- **The database holds incident notes.** Encrypt and back up the `/data` volume.
+- **Files stay in Slack.** The ticket records the file name only.
+- **Only the channel manager can archive after a review.** That is the incident lead, or the people in `CHANNEL_MANAGERS` if you set it. Anyone in the channel can use the other buttons, change the lead, or run `/incident close`.
+- Uses Jira Cloud (REST v3). Jira Data Center needs changes in `jira.py`.
+
+## Tests
+
+`pip install pytest && python -m pytest tests`

@@ -1,0 +1,42 @@
+display_information:
+  name: IR Paperwork Bot
+  description: Runs incident channels so responders don't have to do paperwork
+features:
+  bot_user:
+    display_name: ir-paperwork-bot
+    always_online: true
+  app_home:
+    messages_tab_enabled: true
+    messages_tab_read_only_enabled: true
+  slash_commands:
+    - command: /incident
+      description: Open or manage an incident
+      usage_hint: "[title] | status | lead @name | resolve | reopen | close <reason>"
+      should_escape: true
+  shortcuts:
+    - name: Start incident from this
+      type: message
+      callback_id: incident_from_message
+      description: Open an incident from this message
+oauth_config:
+  scopes:
+    bot:
+      - commands
+      - chat:write
+      - channels:manage
+      - channels:history
+      - groups:write
+      - groups:history
+      - pins:write
+      - reactions:read
+      - users:read
+settings:
+  event_subscriptions:
+    bot_events:
+      - message.channels
+      - message.groups
+      - reaction_added
+      - reaction_removed
+  interactivity:
+    is_enabled: true
+  socket_mode_enabled: true
