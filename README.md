@@ -20,13 +20,14 @@ This is a working prototype, tested against simulated Slack, Jira and Confluence
 | Step | What the bot does | What a person does |
 |---|---|---|
 | Open | Creates the channel and Jira ticket, invites people, pins the first summary | `/incident`, or "Start incident from this" on an alert message |
-| Work | Copies messages to the ticket every 5 minutes as internal notes | Talks as usual |
+| Work | Keeps one running notes log on the ticket, updated every 5 minutes | Talks as usual |
 | Report | Posts a status report every 60 minutes if there is something new | Checks and edits it before stakeholders see it |
 | Nudge | Asks the lead for an update after 45 quiet minutes, then backs off | Taps "No change", "Add update" or "Snooze" |
 | Resolve | Drafts the post-mortem on a Confluence page and posts the link | Edits it, shares it with the listed people, holds the review |
+| Decide | Adds each decision to the page. Accepted risks get a risk register ticket and an annual audit check-in | Taps "Record a decision" for each risk |
 | Archive | Checks everything is in Jira, closes the ticket, archives the channel | The channel manager taps "Archive" |
 
-Two habits for responders: react with :pushpin: to mark a key event, and start a message with `//` to keep it out of the ticket.
+Two habits for responders: react with :pushpin:, or type it in the message, to mark a key event, and start a message with `//` to keep it out of the ticket.
 
 ## Commands
 
@@ -40,6 +41,19 @@ Two habits for responders: react with :pushpin: to mark a key event, and start a
 | `/incident close <reason>` | Close a false positive, no post-mortem |
 
 Run them in the main message box. Slack doesn't allow commands in threads.
+
+## Decisions and accepted risks
+
+Security doesn't accept risks. It raises the risk and makes the case for fixing it, and the department that owns the system decides. The post-mortem lists each open risk with security's recommendation. In the review, each one ends one of two ways:
+
+- **The department will fix it:** the plan and a date.
+- **The department accepts the risk:** what they're not doing, why, what they'll do instead (like a monthly audit), and a named department risk owner. The bot opens a ticket in `RISK_PROJECT` that keeps security's recommendation next to the department's reason, and links it to the incident.
+
+Accepted risks get an annual audit check-in. Two weeks before it's due, the bot asks the department risk owner whether that has been happening, and whether they still accept the risk or want to fix it, and records the answer on the ticket.
+
+With AI on, the department's reason and alternative are reworded in business terms before they're recorded. Whoever recorded the decision privately sees both versions.
+
+The bot records what it's told. It doesn't check that the named person agreed, so confirm with them first. Check-ins need the bot running and its database kept. Set `SECURITY_TEAM` to your team's name.
 
 ## Set up
 
@@ -83,6 +97,7 @@ It connects out to Slack, so it needs no public URL. Run one copy only.
 - **Secret redaction is best effort.** Common keys, tokens and `password=...` patterns are removed before notes are stored or sent. Phrases such as "the password is hunter2" are not caught. The original message stays in Slack.
 - **Jira shows notes to anyone who can see the project.** Restrict the project if incidents are sensitive. In JSM, the ticket title and description can be visible to the requester; only comments are internal.
 - **Post-mortems go to Confluence if `CONFLUENCE_SPACE` is set.** Slack only gets the link. Everyone who can view that space can see the page as soon as it is drafted, so use a restricted space. Without it, the post-mortem is a file on the Jira ticket.
+- **Jira notes go in one internal comment** that the bot rewrites. To use a field instead, add a paragraph field to the project, put it on the edit screen and set `JIRA_NOTES_FIELD` to its name. In JSM, keep that field off the customer request form.
 - **The database holds incident notes.** Encrypt and back up the `/data` volume.
 - **Files stay in Slack.** The ticket records the file name only.
 - **Only the channel manager can archive after a review.** That is the incident lead, or the people in `CHANNEL_MANAGERS` if you set it. Anyone in the channel can use the other buttons, change the lead, or run `/incident close`.

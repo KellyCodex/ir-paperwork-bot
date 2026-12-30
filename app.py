@@ -5,12 +5,13 @@ import os
 import re
 import threading
 import time
+from datetime import date, timedelta
 
 from slack_bolt import App
 from slack_bolt.adapter.socket_mode import SocketModeHandler
 from slack_sdk.http_retry.builtin_handlers import RateLimitErrorRetryHandler
 
-from ai import SECTIONS, Writer, make_model
+from ai import COLUMNS, SECTIONS, Writer, make_model
 from config import Config
 from jira import Jira
 from store import Store
@@ -32,9 +33,36 @@ def plain(s):
     return {"type": "plain_text", "text": s}
 
 
-def field(block, label, element, optional=False):
-    return {"type": "input", "block_id": block, "label": plain(label), "optional": optional,
-            "element": {**element, "action_id": "v"}}
+def field(block, label, element, optional=False, hint=None):
+    f = {"type": "input", "block_id": block, "label": plain(label), "optional": optional,
+         "element": {**element, "action_id": "v"}}
+    return {**f, "hint": plain(hint)} if hint else f
+
+
+def option(text, value):
+    return {"text": plain(text if len(text) <= 75 else text[:72] + "..."), "value": str(value)}
+
+
+def decision_view(gaps, iid, team):
+    """gaps: {number: (state, cells)} from Workflow.gaps()."""
+    opts = [option(f"{c[0]}: {c[1]}", n) for n, (state, c) in gaps.items()][:99] + [option("Something else", "new")]
+    first = next((o for o, (state, _) in zip(opts, gaps.values()) if state == "open"), opts[-1])
+    return modal("decision_modal", "Record a decision", "Save", [
+        field("gap", "Which risk?", {"type": "static_select", "options": opts, "initial_option": first}),
+        field("risk", "If it's something else, what is the risk?", text_input("", False, 200), True),
+        field("advice", f"What does {team} recommend, and why?", text_input("", True, 1000), True,
+              "Leave blank to keep the recommendation already on the page."),
+        field("decision", "What did the department decide?", {"type": "radio_buttons", "options": [
+            option("Fix it", "fix"), option("Accept the risk and turn down the recommendation", "accept")]}),
+        field("detail", "Their plan to fix it, or why they're turning it down", text_input("", True, 1500)),
+        field("instead", "If they're accepting it, what will they do instead?", text_input("", True, 1000), True,
+              'For example, "Monthly audit of outbound email". If nothing, write "Nothing".'),
+        field("owner", "Department risk owner", text_input("", False, 80), True,
+              "The person in the department who made this call. Required to accept a risk. Confirm with them first."),
+        field("dept", "Department", text_input("", False, 80), True),
+        field("slack", "Their Slack account", {"type": "users_select"}, True, "They get the annual audit check-in."),
+        field("review", "Fix by, or annual audit check-in", {"type": "datepicker"}, True,
+              "For an accepted risk, leave blank for a year from today.")], str(iid))
 
 
 def modal(callback, title, submit, blocks, meta=""):
@@ -143,6 +171,9 @@ def build(app, wf):
     answer_nudge("snooze_1", lambda i, u: wf.snooze(i, 1, u))
     answer_nudge("snooze_8", lambda i, u: wf.snooze(i, 8, u))
 
+    answer_nudge("risk_renew", lambda d, u: wf.check_in(d, u, False))
+    answer_nudge("risk_fix", lambda d, u: wf.check_in(d, u, True))
+
     @app.action("add_update")
     def add_update(ack, body, client):
         ack()
@@ -167,6 +198,41 @@ def build(app, wf):
         ack()
         wf.share_status(int(view["private_metadata"]), view["state"]["values"]["text"]["v"]["value"], body["user"]["id"])
 
+    @app.action("decide")
+    def decide(ack, body, client):
+        ack()
+        inc = store.get(int(body["actions"][0]["value"]))
+        if inc["pm"]:
+            client.views_open(trigger_id=body["trigger_id"], view=decision_view(wf.gaps(inc), inc["id"], wf.cfg.security_team))
+
+    @app.view("decision_modal")
+    def decided(ack, body, view):
+        v = {k: x["v"] for k, x in view["state"]["values"].items()}
+        txt = lambda k: (v[k].get("value") or "").strip()
+        gap, decision = v["gap"]["selected_option"]["value"], v["decision"]["selected_option"]["value"]
+        today, review, errors = date.fromtimestamp(wf.now()), v["review"].get("selected_date"), {}
+        if gap == "new" and not txt("risk"):
+            errors["risk"] = "Describe the risk, or pick one from the list."
+        if gap == "new" and not txt("advice"):
+            errors["advice"] = "Say what you recommend, so it's on record."
+        if decision == "accept":
+            if not txt("instead"):
+                errors["instead"] = 'Say what they will do instead. If nothing, write "Nothing".'
+            review = review or (today + timedelta(days=365)).isoformat()
+            if not txt("owner"):
+                errors["owner"] = "Accepting a risk needs a department risk owner."
+            if not txt("dept"):
+                errors["dept"] = "Which department owns this risk?"
+            if review > (today + timedelta(days=366)).isoformat():
+                errors["review"] = "The check-in has to be within a year."
+        if review and review < today.isoformat():
+            errors["review"] = "Pick a date in the future."
+        if errors:
+            return ack(response_action="errors", errors=errors)
+        ack()
+        wf.decide(int(view["private_metadata"]), None if gap == "new" else int(gap), txt("risk") if gap == "new" else None,
+                  txt("advice"), decision, txt("detail"), txt("instead"), txt("owner"), txt("dept"), v["slack"].get("selected_user"), review, body["user"]["id"])
+
     @app.action("open_page")
     def open_page(ack):
         ack()  # the button is a link, so Slack opens the page itself
@@ -177,7 +243,9 @@ def build(app, wf):
         iid = body["actions"][0]["value"]
         pm = json.loads(store.get(int(iid))["pm"])
         client.views_open(trigger_id=body["trigger_id"], view=modal(
-            "pm_modal", "Edit post-mortem", "Save", [field(k, n, text_input(pm.get(k, "")), True) for k, n in SECTIONS], iid))
+            "pm_modal", "Edit post-mortem", "Save", [field(k, n, text_input(pm.get(k, "")), True,
+                                                       f"One per line: {' | '.join(COLUMNS[k])}" if k in COLUMNS else None)
+                                                 for k, n in SECTIONS], iid))
 
     @app.view("pm_modal")
     def pm_saved(ack, body, view):

@@ -2,6 +2,8 @@
 import sqlite3
 import threading
 
+from text import take_pin
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS incidents(
  id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT, severity TEXT, summary TEXT, lead TEXT, opener TEXT,
@@ -14,6 +16,11 @@ CREATE TABLE IF NOT EXISTS notes(
  key INTEGER DEFAULT 0, synced INTEGER DEFAULT 0, PRIMARY KEY(incident, ts, kind));
 CREATE TABLE IF NOT EXISTS people(
  incident INTEGER, ts TEXT, uid TEXT, wrote INTEGER, PRIMARY KEY(incident, ts, uid, wrote));
+CREATE TABLE IF NOT EXISTS decisions(
+ id INTEGER PRIMARY KEY AUTOINCREMENT, incident INTEGER, gap INTEGER, risk TEXT, decision TEXT, detail TEXT,
+ owner TEXT, dept TEXT, owner_uid TEXT, review TEXT, ticket TEXT, recorded_by TEXT, recorded REAL,
+ pushed INTEGER DEFAULT 0, reminded TEXT, advice TEXT, instead TEXT, UNIQUE(incident, gap));
+CREATE TABLE IF NOT EXISTS jira_log(incident INTEGER, part TEXT, comment TEXT, digest TEXT, PRIMARY KEY(incident, part));
 CREATE TABLE IF NOT EXISTS statuses(id INTEGER PRIMARY KEY AUTOINCREMENT, incident INTEGER, text TEXT);
 """
 
@@ -28,6 +35,12 @@ class Store:
         for col in ("pm_page", "pm_url"):  # added after the first version
             if col not in have:
                 self.db.execute(f"ALTER TABLE incidents ADD COLUMN {col} TEXT")
+        have = {r["name"] for r in self.db.execute("PRAGMA table_info(decisions)")}
+        for col in ("advice", "instead"):
+            if col not in have:
+                self.db.execute(f"ALTER TABLE decisions ADD COLUMN {col} TEXT")
+        for r in self.db.execute("SELECT rowid, text FROM notes WHERE text LIKE '%pushpin:%'").fetchall():
+            self.db.execute("UPDATE notes SET text=?, key=1 WHERE rowid=?", (take_pin(r["text"])[0], r["rowid"]))
 
     def q(self, sql, *args):
         with self.lock:
@@ -70,6 +83,9 @@ class Store:
         """Everyone in the notes, most mentioned first."""
         return self.q("SELECT uid, COUNT(*) AS n, MAX(wrote) AS wrote FROM people WHERE incident=? "
                       "GROUP BY uid ORDER BY n DESC, uid", iid)
+
+    def decisions(self, iid):
+        return self.q("SELECT * FROM decisions WHERE incident=? ORDER BY gap", iid)
 
     def notes(self, iid, since=0):
         return self.q("SELECT * FROM notes WHERE incident=? AND kind='note' AND CAST(ts AS REAL)>? "

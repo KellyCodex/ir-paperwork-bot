@@ -33,6 +33,11 @@ def clean(s, name_of):
     return html.unescape(s).strip()
 
 
+def take_pin(s):
+    """Typing :pushpin: in a message counts the same as reacting with it."""
+    return re.sub(r"\s*:(?:round_)?pushpin:\s*", " ", s).strip(), ":pushpin:" in s or ":round_pushpin:" in s
+
+
 def esc(s):
     """Plain text -> safe for Slack. Stops pasted or AI text from pinging @channel."""
     return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")

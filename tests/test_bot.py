@@ -46,27 +46,50 @@ class FakeSlack(WebClient):
 
 
 class FakeHTTP:
+    """A small Jira and Confluence that remembers comments, issues, fields and one page."""
     def __init__(self):
         self.calls, self.down, self.auth, self.headers = [], False, None, {}
-        self.page, self.wiki_down = None, False
+        self.page, self.wiki_down, self.notes, self.issues, self.reject = None, False, {}, [], None
 
     def request(self, method, url, **kw):
-        ok = not self.down
-        if ok:
+        path = url.split("https://j", 1)[1]
+        status = 503 if self.down or ("/wiki/" in path and self.wiki_down) else 200
+        body, js = {}, kw.get("json") or {}
+        if status == 200 and self.reject and self.reject in json.dumps(js):
+            status, body = 400, {"errors": {self.reject: "cannot be set"}}
+        if status == 200:
             self.calls.append((method, url, kw))
-        if "/wiki/" in url and self.wiki_down:
-            ok = False
-        if ok and method in ("POST", "PUT") and "/pages" in url:
-            self.page = {**kw["json"], "version": kw["json"].get("version", {"number": 1})}
-        body = {"key": "SEC-7", "transitions": [{"id": "31", "name": "Done"}], "results": [{"id": "9"}], "id": "55",
-                "_links": {"webui": "/spaces/SEC/pages/55"}}
-        if self.page:
-            body.update(title=self.page["title"], version=self.page["version"], body={"storage": self.page["body"]})
-        return type("R", (), {"ok": ok, "status_code": 200 if ok else 503, "text": "down", "content": b"x",
+            if path == "/rest/api/3/issue":
+                self.issues.append(js["fields"])
+                body = {"key": f"{js['fields']['project']['key']}-{6 + len(self.issues)}"}
+            elif "/comment" in path:
+                key, cid = path.split("/")[5], path.split("/comment/")[1] if "/comment/" in path else str(len(self.notes) + 100)
+                assert js["properties"] == [{"key": "sd.public.comment", "value": {"internal": True}}]
+                self.notes[(key, cid)] = json.dumps(js["body"], ensure_ascii=False)
+                body = {"id": cid}
+            elif path.endswith("/transitions"):
+                body = {"transitions": [{"id": "31", "name": "Done"}]}
+            elif path.endswith("/field"):
+                body = [{"id": "customfield_1", "name": "Incident Notes"}]
+            elif path.endswith("/spaces"):
+                body = {"results": [{"id": "9"}]}
+            elif "/pages" in path:
+                if method != "GET":
+                    self.page = {"title": js["title"], "version": js.get("version", {"number": 1}), "body": {"storage": js["body"]}}
+                body = {**self.page, "id": "55", "_links": {"webui": "/spaces/SEC/pages/55"}}
+        return type("R", (), {"ok": status == 200, "status_code": status, "text": json.dumps(body) or "down", "content": b"x",
                               "json": lambda s: body})()
 
-    def comments(self):
-        return [json.dumps(k["json"], ensure_ascii=False) for m, u, k in self.calls if u.endswith("/comment")]
+    def comments(self, key="SEC-7"):
+        return [v for (k, _), v in self.notes.items() if k == key]
+
+    @property
+    def html(self):
+        return self.page["body"]["storage"]["value"]
+
+    @html.setter
+    def html(self, v):
+        self.page["body"]["storage"]["value"] = v
 
 
 class Env:
@@ -145,7 +168,7 @@ def e():
 
 def test_full_lifecycle(e):
     assert e.inc["state"] == "open" and e.inc["jira_key"] == "SEC-7"
-    assert e.slack.of("conversations.create")[0]["name"] == "sir-1-phishing-channel-wave"
+    assert e.slack.of("conversations.create")[0]["name"] == "sir-7-phishing-channel-wave"
     assert len(e.slack.of("conversations.invite")) == 2 and e.slack.of("pins.add")
     assert "12 users clicked" in e.slack.said() and "<!channel>" not in e.slack.said()
     ts = e.say("Isolated host <@U1> password=hunter2 AKIAABCDEFGHIJKLMNOP")
@@ -153,7 +176,7 @@ def test_full_lifecycle(e):
     e.event(type="reaction_added", reaction="pushpin", user="U1", item={"type": "message", "channel": "CINC", "ts": ts})
     e.later(6)
     c = e.http.comments()
-    assert len(c) == 1 and "Ben: Isolated host @Ana" in c[0]
+    assert len(c) == 1 and "Ben:" in c[0] and "Isolated host @Ana" in c[0]
     assert "hunter2" not in c[0] and "AKIA" not in c[0] and "off the record" not in c[0]
     e.later(55)
     assert "SEV2 status" in e.slack.said() and e.slack.said("CSTAKE") == ""  # nothing leaves without a person
@@ -168,18 +191,23 @@ def test_full_lifecycle(e):
     assert len(e.slack.of("views.open")[-1]["view"]["blocks"]) == 8
     e.submit("pm_modal", {k: {"value": f"final {k}"} for k, _ in SECTIONS}, 1)
     e.click("share_pm")
-    assert "https://j/browse/SEC-7" in e.slack.said("CSTAKE") and "final root_cause" not in e.slack.said()
+    assert "https://j/browse/SEC-7" in e.slack.said("CSTAKE") and "final whys" not in e.slack.said()
     sent = [k for _, u, k in e.http.calls if u.endswith("/attachments")]
-    assert b"final root_cause" in sent[0]["files"]["file"][1]
+    assert b"final whys" in sent[0]["files"]["file"][1]
     e.click("archive")
     assert e.inc["state"] == "archived" and len(e.slack.of("conversations.archive")) == 1
     assert e.http.calls[-1][2]["json"] == {"transition": {"id": "31"}}
 
 
-def test_every_jira_comment_is_internal(e):
-    e.say("a"); e.later(6); e.cmd("status"); e.cmd("resolve")
-    assert len(e.http.comments()) >= 2
-    assert all('"sd.public.comment", "value": {"internal": true}' in c for c in e.http.comments())
+def test_ticket_stays_short(e):
+    """The fake Jira rejects any comment that is not internal."""
+    for i in range(4):
+        e.say(f"note {i} :pushpin:"); e.later(6); e.cmd("status")
+    e.cmd("resolve")
+    log, status = e.http.comments()
+    assert all(f"note {i}" in log for i in range(4)) and ":pushpin:" not in log and "\U0001F4CC" in log
+    assert "Latest status report" in status
+    assert all(n["key"] for n in e.store.notes(1))
 
 
 def test_nudge_only_when_quiet_and_backs_off(e):
@@ -227,7 +255,7 @@ def test_edits_and_deletes(e):
     edit(a, "host B", "host B")  # link preview
     e.later(6); assert len(e.http.comments()) == 1
     edit(a, "host B", "host C"); e.later(6)
-    assert "corrects the note" in e.http.comments()[1]
+    assert len(e.http.comments()) == 1 and "corrects the note" in e.http.comments()[0]
 
 
 def test_backfill_after_downtime(e):
@@ -247,7 +275,7 @@ def test_ai_used_and_fallback():
     good = json.dumps({k: f"ai {k} <!channel>" for k, _ in SECTIONS})
     e = Env(model=lambda s, p: f"```json\n{good}\n```").start()
     e.say("x"); e.cmd("resolve")
-    assert "ai root_cause" in e.inc["pm"] and "AI-written draft" in e.slack.said()
+    assert "ai whys" in e.inc["pm"] and "AI-written draft" in e.slack.said()
     def broken(s, p): raise RuntimeError
     e = Env(model=broken).start()
     e.say("x"); e.cmd("status"); e.cmd("resolve")
@@ -360,15 +388,15 @@ def test_lead_handover_during_review(e):
 def test_confluence_page():
     e = Env(confluence_space="SEC").start()
     e.say("x &lt;script&gt; &amp; y"); e.cmd("resolve")
-    assert e.http.page["title"].startswith("DRAFT SIR-1 ") and "&lt;script&gt; &amp; y" in e.http.page["body"]["value"]
-    assert __import__("xml.dom.minidom").dom.minidom.parseString(f"<r>{e.http.page['body']['value']}</r>")
-    assert "https://j/wiki/spaces/SEC/pages/55" in e.slack.said() and "Root cause" not in e.slack.said()
-    e.http.page["body"]["value"] = "<p>edited by a person</p>"
+    assert e.http.page["title"].startswith("DRAFT SEC-7 ") and "&lt;script&gt; &amp; y" in e.http.html
+    assert __import__("xml.dom.minidom").dom.minidom.parseString(f"<r xmlns:ac='a'>{e.http.html}</r>")
+    assert "https://j/wiki/spaces/SEC/pages/55" in e.slack.said() and "Why did this happen" not in e.slack.said()
+    e.http.html = "<p>edited by a person</p>"
     e.submit("pm_modal", {k: {"value": "stale"} for k, _ in SECTIONS}, 1)
     assert "wasn't saved" in e.slack.said()
     e.click("open_page"); e.click("share_pm")
-    assert e.http.page["title"].startswith("SIR-1 ") and e.http.page["version"]["number"] == 2
-    assert e.http.page["body"]["value"] == "<p>edited by a person</p>"
+    assert e.http.page["title"].startswith("SEC-7 ") and e.http.page["version"]["number"] == 2
+    assert e.http.html == "<p>edited by a person</p>"
     assert "pages/55" in e.slack.said("CSTAKE") and "pages/55" in e.slack.said("U1") and "pages/55" in e.http.comments()[-1]
     e.click("archive"); assert e.inc["state"] == "archived"
 
@@ -397,5 +425,142 @@ def test_resolve_twice_shows_the_postmortem():
     e.wf.cfg.confluence_space = "SEC"  # turned on after the incident was resolved
     e.cmd("resolve")
     assert "already resolved" in e.slack.said() and "pages/55" in e.slack.said()
-    e.http.page["body"]["value"] = "edited"; e.cmd("resolve")
-    assert e.http.page["body"]["value"] == "edited"
+    e.http.html = "edited"; e.cmd("resolve")
+    assert e.http.html == "edited"
+
+
+def pm_model(system, prompt):
+    if "status card" in prompt:
+        return "{}"
+    if "risk records" in system:
+        return pm_model.reworded
+    return json.dumps({"summary": "It leaked. It stopped.", "impacted": "212 customers", "data": "Names",
+        "contained_at": text.stamp(1_800_000_000 + 180, "%Y-%m-%d %H:%M"),
+        "impact": [["Confirmed", "212 records"]], "whys": [["What let it read | everything?", "To discuss"]],
+        "gaps": [["Agent reads the whole CRM", "One bad ticket exposes everyone", "Limit it"], ["Key is in <config>", "It can leak", "Use a vault"]],
+        "actions": [["Strip text", "ENG", ""]], "went_well": [["DLP caught it"]],
+        "timeline": [["01-15 08:00", "Detect", "Alert"]], "people": [["Legal", "Notices"]]})
+
+
+pm_model.reworded = "{}"
+
+
+def decide(e, gap="1", decision="accept", **kw):
+    v = {"gap": {"selected_option": {"value": gap}}, "risk": {"value": None}, "advice": {"value": None}, "decision": {"selected_option": {"value": decision}},
+         "detail": {"value": "Read access is needed until Q3"}, "instead": {"value": "Monthly audit"}, "owner": {"value": "Dana Lee"}, "dept": {"value": "Customer Support"},
+         "slack": {"selected_user": "U2"}, "review": {"selected_date": None}, **kw}
+    e.submit("decision_modal", v, 1)
+
+
+def reviewing(**cfg):
+    e = Env(model=pm_model, confluence_space="SEC", risk_project="RISK", security_team="EIS", **cfg).start()
+    e.say("x", dt=600); e.cmd("resolve")
+    return e
+
+
+def parses(xml):
+    __import__("xml.dom.minidom").dom.minidom.parseString(f"<r xmlns:ac='a'>{xml}</r>")
+
+
+def test_page_layout():
+    e = reviewing(); h = e.http.html; parses(h)
+    assert h.count("AWAITING DEPARTMENT") == 2 and "<p>3m</p>" in h and ">SEC-7</a>" in h
+    assert 'ac:name="title">Full timeline (1 events)' in h and "Key is in &lt;config&gt;" in h
+    assert h.index("At a glance") < h.index("Decisions") < h.index("Why did this happen") < h.index("Full timeline")
+
+
+def test_accept_risk():
+    e = reviewing()
+    e.click("decide"); view = e.slack.of("views.open")[-1]["view"]
+    assert [o["value"] for o in view["blocks"][0]["element"]["options"]] == ["1", "2", "new"]
+    e.http.html = e.http.html.replace("<h2>Decisions</h2>", '<h2 local-id="q">Decisions</h2><p>typed by a person</p>').replace("<td><p><strong>R1", '<td data-x="1"><p local-id="z"><strong>R1')
+    decide(e); h = e.http.html; parses(h)
+    risk = e.http.issues[1]
+    for kept in ("Limit it", "One bad ticket exposes everyone", "Read access is needed until Q3", "Monthly audit"):
+        assert kept in h and kept in json.dumps(risk)  # the recommendation stays next to the reason
+    assert "<strong>Not doing:</strong> Limit it</p>" in h and "*Instead:* Monthly audit" in e.slack.said()
+    assert "EIS recommends" in h and "EIS raised this risk and recommended fixing it. Customer Support chose to accept it" in json.dumps(risk)
+    assert risk["project"]["key"] == "RISK" and risk["duedate"] == "2028-01-15" and "Dana Lee, Customer Support" in json.dumps(risk)
+    assert any(u.endswith("/issueLink") and k["json"]["outwardIssue"] == {"key": "RISK-8"} for _, u, k in e.http.calls)
+    assert "typed by a person" in h and h.count("ACCEPTED BY DEPARTMENT") == 1 and h.count("AWAITING DEPARTMENT") == 1 and "RISK-8" in h
+    decide(e, gap="2", decision="fix", owner={"value": None}, dept={"value": None})
+    assert len(e.http.issues) == 2 and "DEPARTMENT WILL FIX" in e.http.html
+    decide(e, gap="new", risk={"value": "Vendor access"}, advice={"value": "Remove it"}); assert ">R3<" in e.http.html
+    decide(e, decision="fix")  # changed their mind
+    assert "The department will fix this instead" in e.http.comments("RISK-8")[-1] and len(e.http.issues) == 3
+    e.cmd("reopen"); e.cmd("resolve"); h = e.http.html
+    assert "Vendor access" in h and ">R4<" in h and h.count(">R1<") == 1
+
+
+def test_accept_needs_a_name_and_a_date_within_a_year():
+    e = reviewing()
+    for bad in ({"instead": {"value": ""}}, {"owner": {"value": " "}}, {"dept": {"value": None}}, {"review": {"selected_date": "2031-01-01"}},
+                {"review": {"selected_date": "2020-01-01"}}, {"gap": "new"}):
+        decide(e, **bad)
+    assert len(e.http.issues) == 1 and not e.store.decisions(1)
+
+
+def test_risk_survives_outages_and_missing_due_date():
+    e = reviewing(); e.http.down = True; decide(e)
+    assert "I'll keep trying" in e.slack.said()
+    e.http.down, e.http.wiki_down = False, True; e.later(1); e.later(1)
+    assert len(e.http.issues) == 2 and e.store.decisions(1)[0]["pushed"] == 2  # not created twice
+    e.click("share_pm"); e.click("archive"); assert e.inc["state"] == "review"
+    e.http.wiki_down = False; e.click("archive")
+    assert e.inc["state"] == "archived" and "RISK-8" in e.http.html and not e.http.comments("RISK-8")
+    e = reviewing(); e.http.reject = "duedate"; decide(e)
+    assert "duedate" not in e.http.issues[1] and "2028-01-15" in json.dumps(e.http.issues[1])
+
+
+def test_annual_check_in():
+    e = reviewing(); decide(e); e.click("share_pm"); e.click("archive"); assert e.inc["state"] == "archived"
+    e.later(60 * 24 * 340); assert "check-in due" not in e.slack.said("U2")
+    e.later(60 * 24 * 15); e.later(1)
+    owner, recorder = e.slack.said("U2"), e.slack.said("U1")
+    assert owner.count("*Annual audit check-in due") == 1 and "risk_renew" in owner and "Limit it" in owner and "Agreed to do instead:* Monthly audit" in owner
+    assert "I've asked them in Slack" in recorder and "risk_renew" not in recorder  # security does not answer for them
+    e.click("risk_renew", user="U2"); e.click("risk_renew", user="U2")
+    assert e.slack.said("U2").count("another year") == 1 and e.store.decisions(1)[0]["review"] == "2029-01-04" and "2029-01-04" in e.http.html
+    assert "still accepts this risk" in e.http.comments("RISK-8")[-1] and "Answered by Dana Lee." in e.http.comments("RISK-8")[-1]
+    e.later(60 * 24 * 355); e.click("risk_fix", user="U2")
+    assert "will now fix" in e.http.comments("RISK-8")[-1] and "DEPARTMENT WILL FIX" in e.http.html
+    e.later(60 * 24 * 400); assert e.slack.said("U2").count("*Annual audit check-in due") == 2
+
+
+def test_check_in_without_owner_on_slack():
+    e = reviewing(); decide(e, slack={"selected_user": None}); e.later(60 * 24 * 355)
+    assert "please ask them" in e.slack.said("U1") and "risk_renew" in e.slack.said("U1")
+    e.click("risk_renew", user="U1")
+    assert "Answered by Dana Lee, recorded by Ana." in e.http.comments("RISK-8")[-1]
+
+
+def test_notes_field():
+    e = Env(jira_notes_field="incident notes").start()
+    e.say("hello"); e.later(6)
+    put = [k["json"] for m, u, k in e.http.calls if m == "PUT" and u.endswith("/issue/SEC-7")]
+    assert "hello" in json.dumps(put[0]["fields"]["customfield_1"]) and not e.http.comments()
+    for _ in range(4):
+        e.say("&" * 12000)
+    e.later(6); assert len(e.http.comments()) == 1  # over the field's limit
+    e = Env(jira_notes_field="nope").start(); e.say("hello"); e.later(6); e.later(6)
+    assert "hello" in e.http.comments()[0] and e.slack.said().count("can't write to the Jira field") == 1
+
+
+def test_draft_as_file_has_decisions(e):
+    e.cmd("resolve"); decide(e, gap="new", risk={"value": "Old VPN"}, advice={"value": "Retire it"}); e.click("share_pm")
+    md = [k for _, u, k in e.http.calls if u.endswith("/attachments")][-1]["files"]["file"][1].decode()
+    assert "| R1 | Old VPN | Retire it | ACCEPTED BY DEPARTMENT. Not doing: Retire it. Because: Read access is needed until Q3. Instead: Monthly audit |" in md and "Dana Lee" in md
+
+
+def test_business_terms(monkeypatch):
+    blunt = {"detail": {"value": "takes too much time"}, "instead": {"value": "audit 50 emails a month"}}
+    monkeypatch.setattr(pm_model, "reworded", json.dumps({"reason": "The overhead on the team is too great at this time.",
+                                                          "instead": "Audit 500 emails each month."}))
+    e = reviewing(); decide(e, **blunt)
+    d = e.store.decisions(1)[0]
+    assert d["detail"].startswith("The overhead") and d["instead"] == "audit 50 emails a month"  # a changed number is refused
+    assert "takes too much time" not in e.http.html and "takes too much time" not in json.dumps(e.http.issues) + e.slack.said()
+    assert "*You typed:* takes too much time" in e.slack.of("chat.postEphemeral")[0]["text"]
+    monkeypatch.setattr(pm_model, "reworded", "broken")
+    e = reviewing(); decide(e, **blunt)
+    assert e.store.decisions(1)[0]["detail"] == "takes too much time" and not e.slack.of("chat.postEphemeral")
