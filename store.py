@@ -22,6 +22,8 @@ CREATE TABLE IF NOT EXISTS decisions(
  pushed INTEGER DEFAULT 0, reminded TEXT, advice TEXT, instead TEXT, UNIQUE(incident, gap));
 CREATE TABLE IF NOT EXISTS jira_log(incident INTEGER, part TEXT, comment TEXT, digest TEXT, PRIMARY KEY(incident, part));
 CREATE TABLE IF NOT EXISTS statuses(id INTEGER PRIMARY KEY AUTOINCREMENT, incident INTEGER, text TEXT);
+CREATE TABLE IF NOT EXISTS heartbeat(id INTEGER PRIMARY KEY CHECK(id = 1), since REAL, at REAL);
+CREATE TABLE IF NOT EXISTS shares(id INTEGER PRIMARY KEY AUTOINCREMENT, incident INTEGER, kind TEXT, uid TEXT, at REAL);
 """
 
 
@@ -86,6 +88,14 @@ class Store:
         """Everyone in the notes, most mentioned first."""
         return self.q("SELECT uid, COUNT(*) AS n, MAX(wrote) AS wrote FROM people WHERE incident=? "
                       "GROUP BY uid ORDER BY n DESC, uid", iid)
+
+    def beat(self, now):
+        """Lets a monitor see that the bot is running, even when no incident is open."""
+        self.run("INSERT INTO heartbeat VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET at=excluded.at", now, now)
+
+    def add_share(self, iid, kind, uid, now):
+        """Who chose to send this to stakeholders."""
+        self.run("INSERT INTO shares(incident,kind,uid,at) VALUES(?,?,?,?)", iid, kind, uid, now)
 
     def decisions(self, iid):
         return self.q("SELECT * FROM decisions WHERE incident=? ORDER BY gap", iid)

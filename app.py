@@ -13,6 +13,7 @@ from slack_bolt.adapter.socket_mode import SocketModeHandler
 from slack_sdk.errors import SlackApiError
 from slack_sdk.http_retry.builtin_handlers import RateLimitErrorRetryHandler
 
+import safety
 from ai import COLUMNS, SECTIONS, Writer, make_model
 from config import Config
 from jira import Jira
@@ -21,7 +22,7 @@ from text import clean
 from workflow import Workflow
 
 log = logging.getLogger("ir-paperwork-bot")
-VERSION = "2026-12-30 f"
+VERSION = "2026-12-30 h"
 HELP = """*In an incident channel*
 `/incident status`  write a status report now
 `/incident lead @name`  hand over the lead
@@ -334,6 +335,10 @@ def build(app, wf):
 def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", datefmt="%H:%M:%S")
     keep_window_running()
+    if safety.paused():
+        raise SystemExit("IR Paperwork Bot is paused. Resume it from Master of Puppets, or delete the PAUSED file.")
+    if os.path.exists(".env"):
+        safety.private(".env")
     lock = only_copy()  # noqa: F841, kept open on purpose
     needed = ["SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "JIRA_URL", "JIRA_EMAIL", "JIRA_API_TOKEN", "JIRA_PROJECT"]
     missing = [n for n in needed if not os.getenv(n)]
@@ -351,6 +356,9 @@ def main():
         except Exception:
             log.exception("Backfill failed")
         while True:
+            if safety.paused():
+                print("Paused, so the bot has stopped.")
+                os._exit(0)
             wf.tick()
             time.sleep(30)
 

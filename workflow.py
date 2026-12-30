@@ -354,6 +354,7 @@ class Workflow:
                 blocks=[section(f"*{inc['severity']} update: {esc(inc['title'])}*"), section(status_card(redact(text)))])
         except SlackApiError as e:
             return self.say(inc, f":warning: Not shared. I couldn't post to the stakeholder channel: {e.response['error']}. Invite me there and try again.")
+        self.store.add_share(inc["id"], "status", uid, self.now())
         self.say(inc, f"<@{uid}> shared this status with stakeholders.")
 
     # ---- nudges
@@ -528,6 +529,7 @@ class Workflow:
                 sent += 1
             except SlackApiError as e:
                 self.say(inc, f":warning: I couldn't DM {esc(self.name(person))}: {e.response['error']}")
+        self.store.add_share(iid, "post-mortem", uid, self.now())
         self.store.set(iid, pm_shared=1, last_nudge=self.now())
         who = [f"{sent} {'person' if sent == 1 else 'people'} by DM"] if sent else []
         who += ["the stakeholder channel"] if self.cfg.stakeholder_channel else []
@@ -743,6 +745,7 @@ class Workflow:
             return not self.store.q("SELECT 1 FROM notes WHERE incident=? AND synced=0", iid)
 
     def tick(self):
+        self.store.beat(self.now())
         for row in self.store.active():
             try:
                 self._tick(row["id"])

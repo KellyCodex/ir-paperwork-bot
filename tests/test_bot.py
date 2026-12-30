@@ -616,3 +616,15 @@ def test_table_widths_match_columns():
     decide(e, advice={"value": "Limit it\n\nWhy: exposure"})
     assert "<p></p><p><strong>Why" not in e.http.html
     assert "<p>Annual check-in 2028-01-15</p>" in e.http.html
+
+
+def test_reports_in_with_no_incident_open():
+    e = Env()
+    e.wf.tick(); e.t[0] += 30; e.wf.tick()
+    row = e.store.q("SELECT * FROM heartbeat")[0]
+    assert (row["since"], row["at"]) == (e.t[0] - 30, e.t[0])
+
+
+def test_remembers_who_shared(e):
+    e.cmd("resolve"); e.click("share_pm", user="U2")
+    assert [(r["kind"], r["uid"]) for r in e.store.q("SELECT * FROM shares")] == [("post-mortem", "U2")]
