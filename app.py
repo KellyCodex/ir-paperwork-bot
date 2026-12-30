@@ -3,12 +3,14 @@ import json
 import logging
 import os
 import re
+import socket
 import threading
 import time
 from datetime import date, timedelta
 
 from slack_bolt import App
 from slack_bolt.adapter.socket_mode import SocketModeHandler
+from slack_sdk.errors import SlackApiError
 from slack_sdk.http_retry.builtin_handlers import RateLimitErrorRetryHandler
 
 from ai import COLUMNS, SECTIONS, Writer, make_model
@@ -19,6 +21,7 @@ from text import clean
 from workflow import Workflow
 
 log = logging.getLogger("ir-paperwork-bot")
+VERSION = "2026-12-30 d"
 HELP = """*In an incident channel*
 `/incident status`  write a status report now
 `/incident lead @name`  hand over the lead
@@ -86,8 +89,76 @@ def open_view(user, title="", known="", meta=""):
         field("invite", "Who else should join?", {"type": "multi_users_select"}, True)], meta)
 
 
+def open_form(client, body, view):
+    """Slack only allows a form within 3 seconds of the click. If that passed, offer a fresh button."""
+    try:
+        client.views_open(trigger_id=body["trigger_id"], view=view)
+    except SlackApiError as e:
+        if e.response["error"] not in ("expired_trigger_id", "trigger_expired") or not body.get("actions"):
+            raise
+        a = body["actions"][0]
+        log.warning("Click on %s took %.1f seconds to reach Slack again", a["action_id"], time.time() - float(a.get("action_ts") or time.time()))
+        client.chat_postEphemeral(channel=body["channel"]["id"], user=body["user"]["id"], text="That took too long to open.", blocks=[
+            {"type": "section", "text": {"type": "mrkdwn", "text": "That took too long to open, so Slack gave up on it. Try this one:"}},
+            {"type": "actions", "elements": [{"type": "button", "text": plain("Open the form"), "style": "primary",
+                                              "action_id": a["action_id"], "value": a["value"]}]}])
+
+
+def keep_window_running():
+    """On Windows, clicking in the console window pauses the program. Turn that off."""
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+        k = ctypes.windll.kernel32
+        k.GetStdHandle.restype = ctypes.c_void_p
+        handle, mode = ctypes.c_void_p(k.GetStdHandle(-10)), ctypes.c_uint32()
+        if k.GetConsoleMode(handle, ctypes.byref(mode)):
+            k.SetConsoleMode(handle, (mode.value & ~0x0040) | 0x0080)  # QuickEdit off
+    except Exception:
+        log.warning("Could not turn off QuickEdit. Avoid clicking in this window while the bot runs.")
+
+
+def only_copy():
+    """Two copies would share clicks between them and both write to Jira. Holds a local port for as long as we run."""
+    s = socket.socket()
+    if os.name == "nt":
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+    try:
+        s.bind(("127.0.0.1", int(os.getenv("LOCK_PORT", "47613"))))
+        s.listen(1)
+    except OSError:
+        raise SystemExit("IR Paperwork Bot is already running in another window. Close that one first.")
+    return s
+
+
+def count_connections(client, message, raw):
+    """Slack says on connect how many copies of this app are connected."""
+    n = message.get("num_connections", 1) if message.get("type") == "hello" else 1
+    if n > 1:
+        log.warning("Slack sees %s copies of this bot connected. If this doesn't clear in a minute, another one is running "
+                    "somewhere and is taking some of your clicks.", n)
+
+
+def decision_blocked(inc):
+    if inc["state"] == "open":
+        return "This incident is open again. Run `/incident resolve` first, then record the decision from the new post-mortem."
+    if inc["state"] != "review":
+        return "This incident is already archived, so decisions can't be added from here. You can still edit the post-mortem page."
+    return None if inc["pm"] else "I'm still writing the post-mortem. Try again in a minute."
+
+
 def build(app, wf):
     store = wf.store
+
+    @app.error
+    def failed(error, body, client):
+        """Never fail silently: log it, and tell the person who clicked."""
+        log.error("Slack request failed: %s", error, exc_info=error)
+        user = body.get("user_id") or (body.get("user") or {}).get("id")
+        if user:  # real people only; message events have no top-level user
+            detail = error.response.get("error") if isinstance(error, SlackApiError) else type(error).__name__
+            client.chat_postMessage(channel=user, text=f":warning: That didn't work ({detail}). The details are in the bot's window.")
 
     @app.command("/incident")
     def command(ack, body, client, respond):
@@ -98,7 +169,7 @@ def build(app, wf):
         if not inc:
             if word == "help":
                 return respond(HELP)
-            return client.views_open(trigger_id=body["trigger_id"], view=open_view(uid, clean(body.get("text", ""), wf.name)))
+            return open_form(client, body, open_view(uid, clean(body.get("text", ""), wf.name)))
         iid, word, rest = inc["id"], word.lower(), rest.strip()
         lead = re.match(r"<@([UW][A-Z0-9]+)", rest)
         if word == "status" and inc["state"] == "open":
@@ -125,7 +196,7 @@ def build(app, wf):
         ack()
         m = body["message"]
         parts = [m.get("text", "")] + [a.get("text") or a.get("fallback", "") for a in m.get("attachments", [])]
-        client.views_open(trigger_id=body["trigger_id"], view=open_view(
+        open_form(client, body, open_view(
             body["user"]["id"], known=wf.tidy("\n".join(p for p in parts if p)),
             meta=json.dumps([body["channel"]["id"], m["ts"]])))
 
@@ -177,7 +248,7 @@ def build(app, wf):
     @app.action("add_update")
     def add_update(ack, body, client):
         ack()
-        client.views_open(trigger_id=body["trigger_id"], view=modal(
+        open_form(client, body, modal(
             "update_modal", "Quick update", "Post", [field("text", "What's new?", text_input())], body["actions"][0]["value"]))
 
     @app.view("update_modal")
@@ -190,7 +261,7 @@ def build(app, wf):
         ack()
         sid = body["actions"][0]["value"]
         text = store.q("SELECT text FROM statuses WHERE id=?", sid)[0]["text"]
-        client.views_open(trigger_id=body["trigger_id"], view=modal(
+        open_form(client, body, modal(
             "status_modal", "Share status", "Share", [field("text", "Stakeholders will see this", text_input(text))], sid))
 
     @app.view("status_modal")
@@ -202,11 +273,14 @@ def build(app, wf):
     def decide(ack, body, client):
         ack()
         inc = store.get(int(body["actions"][0]["value"]))
-        if inc["pm"]:
-            client.views_open(trigger_id=body["trigger_id"], view=decision_view(wf.gaps(inc), inc["id"], wf.cfg.security_team))
+        why = decision_blocked(inc)
+        if why:
+            client.chat_postEphemeral(channel=body["channel"]["id"], user=body["user"]["id"], text=why)
+        else:
+            open_form(client, body, decision_view(wf.gaps(inc), inc["id"], wf.cfg.security_team))
 
     @app.view("decision_modal")
-    def decided(ack, body, view):
+    def decided(ack, body, view, client):
         v = {k: x["v"] for k, x in view["state"]["values"].items()}
         txt = lambda k: (v[k].get("value") or "").strip()
         gap, decision = v["gap"]["selected_option"]["value"], v["decision"]["selected_option"]["value"]
@@ -230,6 +304,9 @@ def build(app, wf):
         if errors:
             return ack(response_action="errors", errors=errors)
         ack()
+        why = decision_blocked(store.get(int(view["private_metadata"])))
+        if why:  # the incident changed while the form was open
+            return client.chat_postMessage(channel=body["user"]["id"], text=f"Your decision wasn't saved. {why}")
         wf.decide(int(view["private_metadata"]), None if gap == "new" else int(gap), txt("risk") if gap == "new" else None,
                   txt("advice"), decision, txt("detail"), txt("instead"), txt("owner"), txt("dept"), v["slack"].get("selected_user"), review, body["user"]["id"])
 
@@ -242,7 +319,7 @@ def build(app, wf):
         ack()
         iid = body["actions"][0]["value"]
         pm = json.loads(store.get(int(iid))["pm"])
-        client.views_open(trigger_id=body["trigger_id"], view=modal(
+        open_form(client, body, modal(
             "pm_modal", "Edit post-mortem", "Save", [field(k, n, text_input(pm.get(k, "")), True,
                                                        f"One per line: {' | '.join(COLUMNS[k])}" if k in COLUMNS else None)
                                                  for k, n in SECTIONS], iid))
@@ -255,7 +332,9 @@ def build(app, wf):
 
 
 def main():
-    logging.basicConfig(level=logging.INFO)
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", datefmt="%H:%M:%S")
+    keep_window_running()
+    lock = only_copy()  # noqa: F841, kept open on purpose
     needed = ["SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "JIRA_URL", "JIRA_EMAIL", "JIRA_API_TOKEN", "JIRA_PROJECT"]
     missing = [n for n in needed if not os.getenv(n)]
     if missing:
@@ -276,9 +355,10 @@ def main():
             time.sleep(30)
 
     handler = SocketModeHandler(app, os.environ["SLACK_APP_TOKEN"])
+    handler.client.message_listeners.append(count_connections)
     handler.connect()  # connect first, so nothing is missed between backfill and live events
     threading.Thread(target=timer, daemon=True).start()
-    log.info("IR Paperwork Bot is running")
+    log.info("IR Paperwork Bot is running (version %s)", VERSION)
     try:
         while True: time.sleep(1)
     except KeyboardInterrupt:

@@ -564,3 +564,43 @@ def test_business_terms(monkeypatch):
     monkeypatch.setattr(pm_model, "reworded", "broken")
     e = reviewing(); decide(e, **blunt)
     assert e.store.decisions(1)[0]["detail"] == "takes too much time" and not e.slack.of("chat.postEphemeral")
+
+
+def test_buttons_never_fail_silently():
+    e = reviewing(); e.store.set(1, pm=None); e.click("decide")
+    assert "still writing" in e.slack.of("chat.postEphemeral")[-1]["text"]
+    e = reviewing(); e.cmd("reopen"); e.click("decide")
+    assert "open again" in e.slack.of("chat.postEphemeral")[-1]["text"] and not e.slack.of("views.open")
+    decide(e); assert "wasn't saved" in e.slack.said("U1") and not e.store.decisions(1)
+    e = reviewing(); e.slack.fail["views.open"] = "invalid_arguments"
+    e.app.dispatch(BoltRequest(mode="socket_mode", body={"type": "block_actions", "user": {"id": "U1"}, "team": {"id": "T"}, "trigger_id": "t",
+        "channel": {"id": "CINC"}, "message": {"ts": "1.1"}, "actions": [{"type": "button", "action_id": "decide", "block_id": "b", "value": "1"}]}))
+    assert "didn't work (invalid_arguments)" in e.slack.said("U1")
+
+
+def test_late_click_gets_a_new_button():
+    e = reviewing(); e.slack.fail["views.open"] = "expired_trigger_id"; e.click("decide")
+    again = e.slack.of("chat.postEphemeral")[-1]["blocks"][1]["elements"][0]
+    assert (again["action_id"], again["value"]) == ("decide", "1")
+    del e.slack.fail["views.open"]; e.click(again["action_id"], again["value"])
+    assert e.slack.of("views.open")[-1]["view"]["callback_id"] == "decision_modal"
+
+
+def test_catching_up_does_not_rewrite_saved_notes(e):
+    for i in range(20):
+        e.say(f"n{i}")
+    e.slack.history = [{"type": "message", "user": "U2", "text": n["text"], "ts": n["ts"]} for n in e.store.notes(1)]
+    e.wf.sync(1); writes = []
+    real = e.store.run
+    e.store.run = lambda sql, *a: (writes.append(sql), real(sql, *a))[1]
+    e.wf.backfill(); e.wf.sync(1)
+    assert len(writes) <= 2
+
+
+def test_only_one_copy(monkeypatch):
+    import app
+    monkeypatch.setenv("LOCK_PORT", "47699")
+    first = app.only_copy()
+    with pytest.raises(SystemExit, match="already running"):
+        app.only_copy()
+    first.close(); app.only_copy().close()

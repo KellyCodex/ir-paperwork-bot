@@ -271,7 +271,7 @@ class Workflow:
             except JiraError as e:
                 self.warn_jira(inc, e)
                 return False
-            for n in notes:
+            for n in (n for n in notes if not n["synced"]):
                 self.store.run("UPDATE notes SET synced=1 WHERE incident=? AND ts=? AND kind=?", iid, n["ts"], n["kind"])
             self.store.set(iid, last_sync=self.now())
             if inc["jira_warned"]:
@@ -303,16 +303,18 @@ class Workflow:
         for inc in self.store.active():
             try:
                 cursor = None
+                seen = {n["ts"] for n in self.store.notes(inc["id"])}  # already saved, so no need to write them again
+                catch_up = lambda m: m["ts"] in seen or self.on_message({**m, "channel": inc["channel"]})
                 while True:
                     page = self.slack.conversations_history(channel=inc["channel"], limit=200, cursor=cursor)
                     for m in page["messages"]:
-                        self.on_message({**m, "channel": inc["channel"]})
+                        catch_up(m)
                         if float(m.get("latest_reply", 0)) > inc["last_activity"]:
                             c2 = None
                             while True:
                                 th = self.slack.conversations_replies(channel=inc["channel"], ts=m["ts"], limit=200, cursor=c2)
                                 for r in th["messages"]:
-                                    self.on_message({**r, "channel": inc["channel"]})
+                                    catch_up(r)
                                 c2 = (th.get("response_metadata") or {}).get("next_cursor")
                                 if not c2:
                                     break
