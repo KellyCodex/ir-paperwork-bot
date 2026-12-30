@@ -117,3 +117,7 @@ It connects out to Slack, so it needs no public URL. Run one copy only.
 ## Tests
 
 `pip install pytest && python -m pytest tests`
+
+## License
+
+[MIT](LICENSE)
