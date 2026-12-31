@@ -2,7 +2,7 @@
 
 Responders talk in Slack. The bot does the paperwork.
 
-Built by a former incident responder who hated the paperwork. It opens the incident channel, keeps the Jira ticket up to date, writes status reports, checks in when things go quiet, drafts the post-mortem and archives the channel.
+Built by an incident responder who hated the paperwork. It opens the incident channel, keeps the Jira ticket up to date, writes status reports, checks in when things go quiet, drafts the post-mortem and archives the channel.
 
 ## What it looks like
 
