@@ -114,7 +114,7 @@ It connects out to Slack, so it needs no public URL. Run one copy only.
 - **Only the channel manager can archive after a review.** That is the incident lead, or the people in `CHANNEL_MANAGERS` if you set it. Anyone in the channel can use the other buttons, change the lead, or run `/incident close`.
 - Uses Jira Cloud (REST v3). Jira Data Center needs changes in `jira.py`.
 
-Nothing is deleted automatically. Decide how long to keep it, and delete it when you're done.
+Nothing is deleted automatically. Decide how long to keep it, and check with legal before you delete anything from a real incident.
 
 ## Tests
 
