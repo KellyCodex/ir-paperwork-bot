@@ -1,5 +1,7 @@
 # IR Paperwork Bot
 
+[![Tests](https://github.com/KellyCodex/ir-paperwork-bot/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/KellyCodex/ir-paperwork-bot/actions/workflows/tests.yml)
+
 Responders talk in Slack. The bot does the paperwork.
 
 Built by a former incident responder who hated the paperwork. It opens the incident channel, keeps the Jira ticket up to date, writes status reports, checks in when things go quiet, drafts the post-mortem and archives the channel.
@@ -123,4 +125,4 @@ Nothing is deleted automatically. Decide how long to keep it, and check with leg
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE). To report a security problem, see [SECURITY.md](SECURITY.md).
