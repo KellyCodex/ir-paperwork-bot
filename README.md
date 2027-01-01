@@ -76,9 +76,10 @@ The bot records what it's told. It doesn't check that the named person agreed, s
    Docker:
 
    ```
-   docker build -t ir-paperwork-bot .
-   docker run -d --restart unless-stopped --env-file .env -v incident-data:/data ir-paperwork-bot
+   docker compose up -d --build
    ```
+
+   `docker compose ps` shows whether it's healthy, and `docker compose down` stops it. Incident data stays in the `incident-data` volume. The container has no admin rights and can't change its own code.
 
    Mac or Linux:
 

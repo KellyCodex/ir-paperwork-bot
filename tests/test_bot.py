@@ -628,3 +628,15 @@ def test_reports_in_with_no_incident_open():
 def test_remembers_who_shared(e):
     e.cmd("resolve"); e.click("share_pm", user="U2")
     assert [(r["kind"], r["uid"]) for r in e.store.q("SELECT * FROM shares")] == [("post-mortem", "U2")]
+
+
+def test_health_check(tmp_path):
+    import health
+    from store import Store
+    path = str(tmp_path / "x.db")
+    assert not health.check(path)[0]  # never started
+    store = Store(path)
+    assert not health.check(path)[0]  # started, but hasn't checked in
+    store.beat(1000)
+    assert health.check(path, 1060)[0]
+    assert not health.check(path, 2000)[0]  # stuck
