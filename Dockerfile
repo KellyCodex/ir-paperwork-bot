@@ -1,10 +1,13 @@
-FROM python:3.13-slim
+FROM python:3.13-slim@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f
+ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 WORKDIR /app
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir --require-hashes -r requirements.txt
 COPY *.py ./
-RUN useradd -m bot && mkdir /data && chown bot /data
+# The bot can write to /data and nowhere else.
+RUN useradd --uid 1000 --create-home bot && mkdir /data && chown bot /data
 USER bot
 ENV DB_PATH=/data/incidents.db
 VOLUME /data
+HEALTHCHECK --interval=60s --timeout=10s --start-period=120s CMD ["python", "health.py"]
 CMD ["python", "app.py"]

@@ -1,3 +1,4 @@
-.env
-*.db
-tests
+# Nothing goes in the image unless it's listed here, so keys and incident data can't.
+*
+!*.py
+!requirements.txt
