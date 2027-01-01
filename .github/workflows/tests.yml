@@ -7,7 +7,7 @@ jobs:
     strategy:
       matrix:
         os: [ubuntu-latest, windows-latest]
-        python: ["3.10", "3.13"]
+        python: ["3.11", "3.13"]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -42,4 +42,3 @@ jobs:
             ! python health.py'
       - name: It loads everything, then says which settings are missing
         run: docker compose run --rm ir-paperwork-bot 2>&1 | tee out.txt; grep "Missing settings" out.txt
-      - run: docker inspect --format '{{json .RepoDigests}}' python:3.13-slim || docker buildx imagetools inspect python:3.13-slim | head -4

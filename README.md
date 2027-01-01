@@ -71,7 +71,7 @@ The bot records what it's told. It doesn't check that the named person agreed, s
 1. **Slack.** At api.slack.com/apps choose *Create New App > From a manifest* and paste `manifest.yaml`. Install it and copy the bot token (`xoxb-`). Under *Basic Information > App-Level Tokens*, create a token with `connections:write` (`xapp-`).
 2. **Jira.** Create a service account that can create, comment on, attach to and transition issues in your incident project. In a JSM project it needs an agent licence. Create an API token for it. For post-mortem pages, add Confluence to the same site and give the account access to a restricted space.
 3. **Settings.** Copy `.env.example` to `.env` and fill it in. If you set `STAKEHOLDER_CHANNEL`, invite the bot to that channel.
-4. **Run it** with Docker or Python 3.10+.
+4. **Run it** with Docker or Python 3.11+.
 
    Docker:
 
